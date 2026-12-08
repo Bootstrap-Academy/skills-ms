@@ -24,7 +24,7 @@ SUB_SKILLS = {
 }
 COURSES = {f"c-{skill}": skill for skill in SUB_SKILLS}
 # Only one course carries a level; the others take the depth of their root.
-LEVELS: dict[str, str | None] = {course: None for course in COURSES} | {"c-html": "einsteiger"}
+LEVELS: dict[str, str | None] = dict.fromkeys(COURSES) | {"c-html": "einsteiger"}
 TRACKS = {"web-track": ["c-html", "c-js"], "other": ["c-security"]}
 
 

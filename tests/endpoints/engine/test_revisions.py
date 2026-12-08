@@ -226,7 +226,7 @@ def test_the_catalogue_refuses_a_unit_of_the_engine_that_is_not_a_custom_activit
 
 
 def test_an_operation_id_of_the_protocol_has_up_to_100_characters() -> None:
-    ids = TypeAdapter(OperationId)
+    ids: TypeAdapter[str] = TypeAdapter(OperationId)
     assert ids.validate_python("a" * 100) == "a" * 100
     assert ids.validate_python("start-1792050000000-3") == "start-1792050000000-3"
     for refused in ["", "a" * 101, "start/1", "start 1"]:

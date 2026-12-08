@@ -1,8 +1,8 @@
-"""Audit every Poetry lock package against OSV, including non-GitHub records.
+"""Audit every package of the uv lock against OSV, including non-GitHub records.
 
 Run with Python 3.11+: python scripts/audit_dependencies.py --output audit.json
 Exit codes: 0 = no known active advisories; 1 = findings; 2 = incomplete audit.
-Runtime scope starts at the main Poetry group, activates its extras and includes
+Runtime scope starts at the project's own dependencies, activates their extras and includes
 all platforms. It does not prove installation or exploitability in production.
 """
 
@@ -157,23 +157,16 @@ def alias_groups(ids: set[str], advisories: dict[str, dict[str, Any]]) -> list[l
 
 
 def dependency_entries(spec: Any) -> list[dict[str, Any]]:
-    if isinstance(spec, str):
-        return [{"version": spec}]
-    if isinstance(spec, dict):
-        return [spec]
-    if isinstance(spec, list) and all(isinstance(item, dict) for item in spec):
+    if isinstance(spec, list) and all(isinstance(item, dict) and isinstance(item.get("name"), str) for item in spec):
         return spec
-    raise AuditError("Poetry dependency specification is invalid")
+    raise AuditError("uv lock dependency list is invalid")
 
 
-def runtime_closure(manifest: dict[str, Any], packages: dict[str, list[dict[str, Any]]]) -> set[str]:
-    """Activate main-group extras only; platform markers remain conservative."""
+def runtime_closure(root: dict[str, Any], packages: dict[str, list[dict[str, Any]]]) -> set[str]:
+    """Follow the project's dependencies and the extras they activate; platform markers remain conservative."""
     pending = [
-        (normalize(name), {normalize(extra) for extra in entry.get("extras", [])})
-        for name, spec in manifest["tool"]["poetry"]["dependencies"].items()
-        if name != "python"
-        for entry in dependency_entries(spec)
-        if not entry.get("optional")
+        (normalize(entry["name"]), {normalize(extra) for extra in entry.get("extra", [])})
+        for entry in dependency_entries(root.get("dependencies", []))
     ]
     seen: dict[str, set[str]] = {}
     while pending:
@@ -184,40 +177,47 @@ def runtime_closure(manifest: dict[str, Any], packages: dict[str, list[dict[str,
             raise AuditError(f"Runtime dependency {name} is missing from the lock")
         seen.setdefault(name, set()).update(extras)
         for package in packages[name]:
-            selected_optional = set()
-            for extra, requirements in package.get("extras", {}).items():
+            entries = dependency_entries(package.get("dependencies", []))
+            optional = package.get("optional-dependencies", {})
+            if not isinstance(optional, dict):
+                raise AuditError("uv lock optional dependencies are invalid")
+            for extra, requirements in optional.items():
                 if normalize(extra) in seen[name]:
-                    for requirement in requirements:
-                        match = re.match(r"[A-Za-z0-9_.-]+", requirement)
-                        if match is None:
-                            raise AuditError("Poetry extra requirement is invalid")
-                        selected_optional.add(normalize(match[0]))
-            for dependency, spec in package.get("dependencies", {}).items():
-                for entry in dependency_entries(spec):
-                    if entry.get("optional") and normalize(dependency) not in selected_optional:
-                        continue
-                    pending.append((normalize(dependency), {normalize(extra) for extra in entry.get("extras", [])}))
+                    entries = [*entries, *dependency_entries(requirements)]
+            for entry in entries:
+                pending.append((normalize(entry["name"]), {normalize(extra) for extra in entry.get("extra", [])}))
     return set(seen)
 
 
 def scan_lock(lock_data: bytes, manifest_data: bytes, request: JsonRequest = http_json) -> dict[str, Any]:
     lock = tomllib.loads(lock_data.decode("utf-8"))
     manifest = tomllib.loads(manifest_data.decode("utf-8"))
+    project = manifest.get("project", {}).get("name")
+    if not isinstance(project, str) or not project:
+        raise AuditError("pyproject.toml has no project name")
     packages = lock.get("package")
     if not isinstance(packages, list) or not packages:
-        raise AuditError("Poetry lock has no packages")
+        raise AuditError("uv lock has no packages")
     by_name: dict[str, list[dict[str, Any]]] = {}
     versions = []
+    root = None
     for package in packages:
-        name, version = package.get("name"), package.get("version")
+        name, version, source = package.get("name"), package.get("version"), package.get("source")
         if not isinstance(name, str) or not name or not isinstance(version, str) or not version:
-            raise AuditError("Poetry lock has an invalid package")
-        if package.get("source", {}).get("type") not in (None, "legacy"):
-            raise AuditError(f"Cannot audit non-registry package {name} against PyPI")
+            raise AuditError("uv lock has an invalid package")
+        if not isinstance(source, dict):
+            raise AuditError(f"uv lock package {name} has no source")
         name = normalize(name)
+        if name == normalize(project) and set(source) & {"editable", "virtual"}:
+            root = package
+            continue
+        if set(source) != {"registry"}:
+            raise AuditError(f"Cannot audit non-registry package {name} against PyPI")
         by_name.setdefault(name, []).append(package)
         versions.append((name, version))
-    runtime = runtime_closure(manifest, by_name)
+    if root is None:
+        raise AuditError(f"uv lock does not contain the project {project}")
+    runtime = runtime_closure(root, by_name)
     hits, advisories, queries = query_packages(versions, request)
     records = []
     for (name, version), ids in sorted(hits.items()):
@@ -240,7 +240,7 @@ def scan_lock(lock_data: bytes, manifest_data: bytes, request: JsonRequest = htt
         "source": OSV_API,
         "scope": "Known OSV advisories for every PyPI lock package; excludes unpublished and system-library issues.",
         "runtime_scope": (
-            "Non-optional main Poetry dependencies with their activated extras; all platform markers included. "
+            "The project's dependencies with their activated extras; all platform markers included. "
             "Non-runtime includes development and inactive optional dependencies; project extras are not enabled."
         ),
         "pagination_complete": True,
@@ -264,7 +264,7 @@ def scan_lock(lock_data: bytes, manifest_data: bytes, request: JsonRequest = htt
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lock", type=Path, default=Path("poetry.lock"))
+    parser.add_argument("--lock", type=Path, default=Path("uv.lock"))
     parser.add_argument("--manifest", type=Path, default=Path("pyproject.toml"))
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
