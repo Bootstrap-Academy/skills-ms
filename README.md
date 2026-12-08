@@ -11,7 +11,7 @@ The official skills microservice of [Bootstrap Academy](https://bootstrap.academ
 If you would like to submit a bug report or feature request, or are looking for general information about the project or the publicly available instances, please refer to the [Bootstrap-Academy repository](https://github.com/Bootstrap-Academy/Bootstrap-Academy).
 
 ## Development Setup
-1. Install [Python 3.11](https://python.org/), [Poetry](https://python-poetry.org/) and [poethepoet](https://pypi.org/project/poethepoet/).
+1. Install [Python 3.13](https://python.org/), [uv](https://docs.astral.sh/uv/) and [poethepoet](https://pypi.org/project/poethepoet/).
 2. Clone this repository and `cd` into it.
 3. Run `poe setup` to install the dependencies.
 4. Start a [PostgreSQL](https://www.postgresql.org/) database, for example using [Docker](https://www.docker.com/) or [Podman](https://podman.io/):
@@ -56,7 +56,7 @@ committed-read integration checks cover PostgreSQL and MariaDB; ordinary unit
 fixtures use independent connections to disposable SQLite files and do not
 establish the same MVCC behavior. Both service pools close after recovery stops.
 
-## Poetry Scripts
+## Poe Tasks
 
 ```bash
 poe setup           # setup dependencies, .env file and pre-commit hook
@@ -109,8 +109,8 @@ Configure the Python interpreter:
 - Open PyCharm and go to `Settings` ➔ `Project` ➔ `Python Interpreter`
 - Open the menu `Python Interpreter` and click on `Show All...`
 - Click on the plus symbol
-- Click on `Poetry Environment`
-- Select `Existing environment` (setup the environment first by running `poe setup`)
+- Click on `Add Local Interpreter` ➔ `Virtualenv Environment`
+- Select `Existing`, choose `.venv/bin/python` (set up the environment first by running `poe setup`)
 - Confirm with `OK`
 
 Setup the run configuration:

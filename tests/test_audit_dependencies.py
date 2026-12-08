@@ -9,24 +9,35 @@ from scripts import audit_dependencies as audit
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
 
-LOCK = b"""
+REGISTRY = 'source = { registry = "https://pypi.org/simple" }'
+LOCK = f"""
+version = 1
+[[package]]
+name = "skills-ms"
+version = "2.1.2"
+source = {{ editable = "." }}
+dependencies = [{{ name = "Mako" }}, {{ name = "click" }}]
+[package.dev-dependencies]
+dev = [{{ name = "pygments" }}]
 [[package]]
 name = "Mako"
 version = "1.3.0"
+{REGISTRY}
 [[package]]
 name = "CLICK"
 version = "8.1.7"
+{REGISTRY}
 [[package]]
 name = "Pygments"
 version = "2.17.2"
-"""
+{REGISTRY}
+""".encode()
 MANIFEST = b"""
-[tool.poetry.dependencies]
-python = "^3.11"
-mako = "*"
-click = "*"
-[tool.poetry.group.dev.dependencies]
-pygments = "*"
+[project]
+name = "skills-ms"
+dependencies = ["mako", "click"]
+[dependency-groups]
+dev = ["pygments"]
 """
 
 
@@ -62,7 +73,7 @@ def test_normalized_names_full_records_and_withdrawn(monkeypatch: MonkeyPatch) -
     assert result["packages"][0]["scope"] == "runtime-conservative"
     assert result["packages"][2]["scope"] == "non-runtime"
     monkeypatch.setattr(audit, "http_json", request)
-    monkeypatch.setattr(Path, "read_bytes", lambda _: LOCK if _.name == "poetry.lock" else MANIFEST)
+    monkeypatch.setattr(Path, "read_bytes", lambda _: LOCK if _.name == "uv.lock" else MANIFEST)
     assert audit.main([]) == 1
 
 
@@ -125,7 +136,7 @@ def test_malformed_details_cannot_report_clean(malformed: dict[str, Any]) -> Non
 
 
 def test_network_failure_cli_is_incomplete_and_writes_no_clean_report(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
-    lock = tmp_path / "poetry.lock"
+    lock = tmp_path / "uv.lock"
     manifest = tmp_path / "pyproject.toml"
     output = tmp_path / "audit.json"
     lock.write_bytes(LOCK)
@@ -145,7 +156,7 @@ def test_repeated_pagination_is_incomplete() -> None:
 
 
 def test_clean_successful_scan_has_zero_exit(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
-    lock = tmp_path / "poetry.lock"
+    lock = tmp_path / "uv.lock"
     manifest = tmp_path / "pyproject.toml"
     output = tmp_path / "audit.json"
     lock.write_bytes(LOCK)
@@ -215,40 +226,49 @@ def test_pep503_names_and_related_records_are_not_aliases() -> None:
 
 def test_main_extras_all_platforms_and_all_locked_versions_are_audited() -> None:
     manifest = b"""
-[tool.poetry.dependencies]
-python = "^3.11"
-Root_Package = {version = "*", extras = ["Active_Extra"], platform = "win32"}
-InactiveRoot = {version = "*", optional = true}
-[tool.poetry.group.dev.dependencies]
-Root_Package = {version = "*", extras = ["dev"]}
+[project]
+name = "Skills_MS"
 """
-    lock = b"""
+    lock = f"""
+version = 1
+[[package]]
+name = "skills-ms"
+version = "2.1.2"
+source = {{ editable = "." }}
+dependencies = [{{ name = "Root_Package", extra = ["Active_Extra"], marker = "sys_platform == 'win32'" }}]
+[package.optional-dependencies]
+inactive = [{{ name = "InactiveRoot" }}]
+[package.dev-dependencies]
+dev = [{{ name = "root-package", extra = ["dev"] }}]
 [[package]]
 name = "root-package"
 version = "1.0"
-[package.dependencies]
-Optional_Dep = {version = "*", optional = true}
-DevDep = {version = "*", optional = true}
-Windows_Dep = {version = "*", markers = "sys_platform == 'win32'"}
-[package.extras]
-active-extra = ["Optional_Dep (>=1)"]
-dev = ["DevDep (>=1)"]
+{REGISTRY}
+dependencies = [{{ name = "Windows_Dep", marker = "sys_platform == 'win32'" }}]
+[package.optional-dependencies]
+active-extra = [{{ name = "Optional_Dep" }}]
+dev = [{{ name = "DevDep" }}]
 [[package]]
 name = "optional-dep"
 version = "1.0"
+{REGISTRY}
 [[package]]
 name = "optional-dep"
 version = "2.0"
+{REGISTRY}
 [[package]]
 name = "Windows_Dep"
 version = "1.0"
+{REGISTRY}
 [[package]]
 name = "devdep"
 version = "1.0"
+{REGISTRY}
 [[package]]
 name = "InactiveRoot"
 version = "1.0"
-"""
+{REGISTRY}
+""".encode()
     queried: list[tuple[str, str]] = []
 
     def request(url: str, payload: dict[str, Any] | None) -> dict[str, Any]:
@@ -264,3 +284,19 @@ version = "1.0"
         "optional-dep",
         "windows-dep",
     }
+
+
+@pytest.mark.parametrize(
+    "lock",
+    [
+        LOCK.replace(b'name = "skills-ms"', b'name = "other-project"'),
+        LOCK.replace(
+            b'source = { registry = "https://pypi.org/simple" }', b'source = { git = "https://example.invalid" }', 1
+        ),
+        LOCK.replace(b'source = { registry = "https://pypi.org/simple" }', b"", 1),
+        LOCK.replace(b'dependencies = [{ name = "Mako" }', b'dependencies = [{ name = "missing" }'),
+    ],
+)
+def test_lock_without_project_registry_source_or_dependency_cannot_report_clean(lock: bytes) -> None:
+    with pytest.raises(audit.AuditError):
+        audit.scan_lock(lock, MANIFEST, lambda *_: {"results": [{}, {}, {}]})
